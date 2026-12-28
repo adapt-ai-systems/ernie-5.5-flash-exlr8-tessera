@@ -1,0 +1,112 @@
+{
+  "schema": "adapt-ai-systems.recipe-page.v1",
+  "repo": "adapt-ai-systems/ernie-5.5-flash-exlr8-tessera",
+  "model_name": "ERNIE 5.5 Flash",
+  "lab": "Baidu",
+  "track": "experimental",
+  "subtitle": "Experimental Tessera recipe for ERNIE-5.5-Flash EXLR8 k4 across 2x NVIDIA DGX Spark with 3.0M BF16 KV pool.",
+  "base_model": "kindlingai/ernie-5.5-flash-exlr8-k2-k3-k4",
+  "recipes": [
+    {
+      "id": "ernie-5.5-flash-exlr8-tessera--dgx-spark-2x",
+      "repo": "adapt-ai-systems/ernie-5.5-flash-exlr8-tessera",
+      "folder": "dgx-spark-2x",
+      "model_name": "ERNIE 5.5 Flash",
+      "variant_label": "k4",
+      "title": "ERNIE 5.5 Flash k4",
+      "lab": "Baidu",
+      "track": "experimental",
+      "engine": "Tessera",
+      "hardware": "2x DGX Spark",
+      "hardware_group": "dgx-spark",
+      "nodes": 2,
+      "summary": "Experimental EXLR8 k4 across 2x DGX Spark, 3.0M BF16 KV pool, 128K context, 4 slots, custom ERNIE chat template.",
+      "capabilities": [
+        "thinking",
+        "tools"
+      ],
+      "updated_at": "2026-12-10",
+      "min_tesserax": "0.6.7",
+      "tested_engine": "tesserax 0.6.7",
+      "hf_pin": "kindlingai/ernie-5.5-flash-exlr8-k2-k3-k4@68d2a1425566db649c9b5ec300e9920271d34886",
+      "hf_url": "https://huggingface.co/kindlingai/ernie-5.5-flash-exlr8-k2-k3-k4",
+      "github_url": "https://github.com/adapt-ai-systems/ernie-5.5-flash-exlr8-tessera/tree/main/dgx-spark-2x",
+      "repo_url": "https://github.com/adapt-ai-systems/ernie-5.5-flash-exlr8-tessera",
+      "run_branch": "run/dgx-spark-2x",
+      "run_sha": "68542085e38eefeadd3b6d37d9089ab37b61a907",
+      "run_cmd": "tesserax --recipe git+https://github.com/adapt-ai-systems/ernie-5.5-flash-exlr8-tessera#68542085e38eefeadd3b6d37d9089ab37b61a907 serve --rank <0..1> --ranks 2 --peers \"$PEERS\" --verbs \"$VERBS\"",
+      "kpis": {
+        "decode_1x_tok_s": 17.12,
+        "decode_1x_kind": "code",
+        "decode_multi_tok_s": 48.98,
+        "decode_multi_sessions": 4,
+        "prefill_tok_s": 487.4,
+        "prefill_ctx": "32K",
+        "max_context_tokens": 131072,
+        "peak_memory_gib": 114.05,
+        "total_memory_gib": 123.79,
+        "min_free_gib": 9.74
+      },
+      "details": {
+        "decode_breakdown": {
+          "code": 17.12,
+          "prose": 17.41,
+          "structured": 17.48,
+          "json": 16.15
+        },
+        "concurrency": [
+          {
+            "sessions": 1,
+            "tok_s": 17.48
+          },
+          {
+            "sessions": 2,
+            "tok_s": 29.98
+          },
+          {
+            "sessions": 4,
+            "tok_s": 48.98
+          }
+        ],
+        "prefill": [
+          {
+            "context_tokens": 1024,
+            "tok_s": 912.9
+          },
+          {
+            "context_tokens": 2048,
+            "tok_s": 765.5
+          },
+          {
+            "context_tokens": 4096,
+            "tok_s": 656.6
+          },
+          {
+            "context_tokens": 8192,
+            "tok_s": 594.9
+          },
+          {
+            "context_tokens": 16384,
+            "tok_s": 545.6
+          },
+          {
+            "context_tokens": 32768,
+            "tok_s": 487.4
+          },
+          {
+            "context_tokens": 65536,
+            "tok_s": 402.5
+          }
+        ],
+        "kv_pool_tokens": 3000000,
+        "kv_dtype": "bf16",
+        "slots": 4,
+        "needle_128k_pass": null,
+        "quality_v2_pct": 93.1,
+        "tool_eval_score": 84,
+        "realmark": null,
+        "businessmark": null
+      }
+    }
+  ]
+}

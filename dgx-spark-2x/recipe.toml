@@ -1,0 +1,156 @@
+# title: ERNIE 5.5 Flash k4
+# hardware: 2x DGX Spark
+# min_tesserax: 0.6.7
+# tested: 2026-12-10 (tesserax 0.6.7)
+# ERNIE-5.5-Flash EXLR8 k4 (MXFP8 dense, BF16 compute, q8_0 head, 3M pooled BF16 KV, prefix reuse) across 2x NVIDIA DGX Spark / GB10 (TP=2, 256 GB, 200G RoCEv2).
+name = "ernie-5.5-flash-exlr8-gb10x2"
+about = "ERNIE-5.5-Flash EXLR8 k4 (MXFP8 dense, BF16 compute, q8_0 head, 3M pooled BF16 KV) across 2x DGX Spark TP=2 (256 GB, 200G RoCEv2) with prefix reuse, streaming tool-call response template, zero-spill sm_121 lowering, and locked model sampling defaults"
+
+[weights]
+hf = "kindlingai/ernie-5.5-flash-exlr8-k2-k3-k4@68d2a1425566db649c9b5ec300e9920271d34886"
+
+[lower]
+compute = "bf16"
+shape = [
+  ["lanes:ahead,chip=sm_121", 2],
+]
+
+[lower.pins]
+activations = "bf16"
+
+[serve]
+task = "generate"
+served_model_name = "ernie-5.5-flash"
+manifest = "k4"
+weight_dtype = "mxfp8"
+head_dtype = "q8_0"
+dtype = ":operand=bf16"
+kv_dtype = "bf16"
+max_model_len = 131072
+kv_cache_tokens = 3000000
+slots = 4
+max_batch_rows = 2048
+reuse_prefix = true
+loop_guard = "phrase-close"
+moe = "tp"
+sums = "arx"
+reads = "direct"
+sampling_defaults = "model"
+
+# Locked in R4 by sampling-sweep.py (thinking OFF: 100% JSON, 0% loop, 0% garbage, PASS; thinking ON: #1 score 0.9417, 95.8% pass, 100% JSON, 0% loop).
+[config."generation_config.json"]
+temperature = 0.5
+top_p = 0.8
+top_k = 10
+min_p = 0.15
+
+# Local overlay: Jinja port of upstream encoding_ernie.py (with sort_keys=true, guarded messages, clamped reasoning_effort, clear_thinking support) + streaming-safe response_template.
+[config."tokenizer_config.json"]
+chat_template = '''
+{#- ERNIE 5.5 chat template: Jinja port of upstream encoding_ernie.py (text, think, tools). No media. -#}
+{%- set ns = namespace(out='', body='') -%}
+{%- set think_off = (enable_thinking is defined and (enable_thinking == false or enable_thinking == 'false')) -%}
+{%- set eff = reasoning_effort if (reasoning_effort is defined and reasoning_effort in ['low', 'medium', 'high']) else 'high' -%}
+{%- macro text_of(c) -%}
+{%- if c is string -%}{{ c }}{%- elif c is iterable -%}{%- for b in c -%}{%- if b.type == 'text' -%}{{ b.text }}{%- endif -%}{%- endfor -%}{%- endif -%}
+{%- endmacro -%}
+{%- set ns.out = '<|ERNIE_MASK|><|ernie:im_start|>system\n' -%}
+{%- if messages and messages[0].role == 'system' and messages[0].content is not none -%}
+{%- set ns.out = ns.out ~ '<ernie:system_setting>\n' ~ text_of(messages[0].content) ~ '\n</ernie:system_setting>\n' -%}
+{%- endif -%}
+{%- set ns.out = ns.out ~ '<ernie:global_setting>' -%}
+{%- if not think_off -%}
+{%- set ns.out = ns.out ~ '\nreasoning_effort=' ~ eff -%}
+{%- endif -%}
+{%- if tools and (parallel_tool_calls is not defined or parallel_tool_calls) -%}
+{%- set ns.out = ns.out ~ '\nparallel_tool_calls=True' -%}
+{%- endif -%}
+{%- set ns.out = ns.out ~ '\n</ernie:global_setting>' -%}
+{%- if tools -%}
+{%- set ns.out = ns.out ~ '\n<ernie:tool_list>\n[' -%}
+{%- for t in tools -%}
+{%- set ns.out = ns.out ~ (', ' if not loop.first else '') ~ (t | tojson(sort_keys=true)) -%}
+{%- endfor -%}
+{%- set ns.out = ns.out ~ ']\n</ernie:tool_list>' -%}
+{%- endif -%}
+{%- set ns.out = ns.out ~ '<|ernie:im_end|>\n' -%}
+{%- for m in messages -%}
+{%- set nl = '' if loop.last else '\n' -%}
+{%- if m.role == 'user' or (m.role == 'system' and not loop.first) -%}
+{%- set ns.body = ns.body ~ '<|ernie:im_start|>' ~ m.role ~ '\n' ~ text_of(m.content) ~ '<|ernie:im_end|>' ~ nl -%}
+{%- elif m.role == 'assistant' -%}
+{%- set content = text_of(m.content) -%}
+{%- set reasoning = '' -%}
+{%- if m.reasoning_content is defined and m.reasoning_content is string -%}
+{%- set reasoning = m.reasoning_content -%}
+{%- elif '</ernie:think>' in content -%}
+{%- set reasoning = content.split('</ernie:think>')[0].split('<ernie:think>')[-1] -%}
+{%- set content = content.split('</ernie:think>')[-1] -%}
+{%- endif -%}
+{%- set ns.body = ns.body ~ '<|ernie:im_start|>assistant\n<ernie:think>' -%}
+{%- if not think_off and not (clear_thinking is defined and clear_thinking) and reasoning.strip() -%}
+{%- set ns.body = ns.body ~ reasoning -%}
+{%- endif -%}
+{%- set ns.body = ns.body ~ '</ernie:think>' ~ content -%}
+{%- if m.tool_calls -%}
+{%- set ns.body = ns.body ~ '<ernie:tool_call>\n' -%}
+{%- for call in m.tool_calls -%}
+{%- set f = call.function if call.function is defined else call -%}
+{%- set ns.body = ns.body ~ '<invoke name="' ~ f.name ~ '">' -%}
+{%- if f.arguments is mapping -%}
+{%- for k in f.arguments | sort -%}
+{%- set v = f.arguments[k] -%}
+{%- set ns.body = ns.body ~ '<parameter name="' ~ k ~ '">' ~ (v if v is string else (v | tojson(sort_keys=true))) ~ '</parameter>' -%}
+{%- endfor -%}
+{%- else -%}
+{%- set ns.body = ns.body ~ f.arguments -%}
+{%- endif -%}
+{%- set ns.body = ns.body ~ '</invoke>\n' -%}
+{%- endfor -%}
+{%- set ns.body = ns.body ~ '</ernie:tool_call>' -%}
+{%- endif -%}
+{%- set ns.body = ns.body ~ '<|ernie:im_end|>' ~ nl -%}
+{%- elif m.role == 'tool' -%}
+{%- if loop.first or loop.previtem.role != 'tool' -%}
+{%- set ns.body = ns.body ~ '<|ernie:im_start|>tool' -%}
+{%- endif -%}
+{%- set ns.body = ns.body ~ '\n<ernie:tool_output>' ~ text_of(m.content) ~ '</ernie:tool_output>' -%}
+{%- if loop.last or loop.nextitem.role != 'tool' -%}
+{%- set ns.body = ns.body ~ '<|ernie:im_end|>' ~ nl -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{{- ns.out ~ ns.body -}}
+{%- if add_generation_prompt -%}
+{{- '\n<|ernie:im_start|>assistant\n' ~ ('<ernie:think></ernie:think>' if think_off else '<ernie:think>') -}}
+{%- endif -%}
+'''
+
+[config."tokenizer_config.json".response_template]
+stop = ["<|ernie:im_end|>", "<|ERNIE_MASK|>"]
+
+[config."tokenizer_config.json".response_template.fields.content]
+close = "<|ernie:im_end|>"
+content = "text"
+
+[config."tokenizer_config.json".response_template.fields.thinking]
+open = "<ernie:think>"
+close = "</ernie:think>"
+content = "text"
+
+[config."tokenizer_config.json".response_template.fields.tool_calls]
+outer = ["<ernie:tool_call>", "</ernie:tool_call>"]
+open_pattern = '<invoke name="(?P<name>[^"]+)">'
+call_prefix = '<invoke name="{name}">'
+close = "</invoke>"
+content = "tags"
+
+[config."tokenizer_config.json".response_template.fields.tool_calls.content_args]
+pattern = '(?s)<parameter name="(?P<key>.*?)">(?P<value>.*?)</parameter>'
+
+[config."tokenizer_config.json".response_template.fields.tool_calls.transform]
+type = "function"
+
+[config."tokenizer_config.json".response_template.fields.tool_calls.transform.function]
+name = "{name}"
+arguments = "{content}"
